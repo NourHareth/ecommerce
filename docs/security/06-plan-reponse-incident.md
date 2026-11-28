@@ -77,7 +77,9 @@ INC=docs/incidents/$(date -u +%F)-<sujet>; mkdir -p "$INC/preuves"
 curl -sG http://127.0.0.1:3100/loki/api/v1/query_range --data-urlencode 'query={namespace=~"amcart-.+"}' \
   --data-urlencode "start=$T0" --data-urlencode limit=5000 > "$INC/preuves/loki.json"
 # état du déploiement : pods, images exactes (digest), événements
-kubectl get pods -A -l app.kubernetes.io/part-of=amcart -o wide > "$INC/preuves/pods.txt"
+for ns in amcart-web amcart-services amcart-databases amcart-monitoring; do
+  kubectl -n "$ns" get pods -o wide --no-headers
+done > "$INC/preuves/pods.txt"
 kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.containerStatuses[*].imageID}{"\n"}{end}' > "$INC/preuves/images.txt"
 kubectl get events -A --sort-by=.lastTimestamp > "$INC/preuves/events.txt"
 sha256sum "$INC"/preuves/* > "$INC/preuves/SHA256SUMS"   # intégrité des pièces

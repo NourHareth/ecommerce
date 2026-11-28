@@ -51,11 +51,15 @@ echo "==> 3. Preserve evidence (before acting)"
 curl -fsS -G "$LOKI_URL/loki/api/v1/query_range" \
   --data-urlencode "query={namespace=~\"amcart-web|amcart-services\"} |= \"$USER_ID\"" \
   --data-urlencode "start=$(( $(date +%s) - 900 ))000000000" --data-urlencode limit=5000 > "$EVID/loki-user.json"
-kubectl get pods -A -l app.kubernetes.io/part-of=amcart -o wide > "$EVID/pods.txt"
-kubectl get pods -A -l app.kubernetes.io/part-of=amcart \
-  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.containerStatuses[*].imageID}{"\n"}{end}' > "$EVID/images.txt"
+# The part-of label is on the workloads, not on the pods: select the pods by namespace.
+: > "$EVID/pods.txt"; : > "$EVID/images.txt"
+for ns in amcart-web amcart-services amcart-databases amcart-monitoring; do
+  kubectl -n "$ns" get pods -o wide --no-headers >> "$EVID/pods.txt"
+  kubectl -n "$ns" get pods \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.status.containerStatuses[*].imageID}{"\n"}{end}' >> "$EVID/images.txt"
+done
 ( cd "$EVID" && sha256sum loki-user.json pods.txt images.txt > SHA256SUMS )
-row "Préserver" "journaux de l'utilisateur ($(jq '[.data.result[].values | length] | add // 0' "$EVID/loki-user.json") lignes), pods, empreintes d'images exportés ; \`SHA256SUMS\` calculé"
+row "Préserver" "journaux de l'utilisateur ($(jq '[.data.result[].values | length] | add // 0' "$EVID/loki-user.json") lignes), $(wc -l < "$EVID/pods.txt") pods et leurs empreintes d'images exportés ; \`SHA256SUMS\` calculé"
 
 echo "==> 4. Contain: suspend the account, revoke its sessions"
 "${PSQL[@]}" "UPDATE users SET status = 'suspended', updated_at = now() WHERE id = '$USER_ID'" >/dev/null 2>&1 \
