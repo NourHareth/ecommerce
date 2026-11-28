@@ -169,7 +169,8 @@ des collecteurs.
 ```bash
 deploy/scripts/deploy-monitoring.sh
 kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000   # admin / mot de passe dans ~/.config/amcart/secrets.env
-tests/detection/replay-attacks.sh   # preuve : $OUT_DIR/detection-replay.md
+tests/detection/replay-attacks.sh     # rejoue 3 attaques ; preuve : $OUT_DIR/detection-replay.md
+tests/detection/incident-exercise.sh  # déroule le plan de réponse (scénario B) sur l'alerte obtenue
 ```
 
 ## DNS : `ndots: 2` (constat du premier déploiement)
