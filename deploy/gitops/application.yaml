@@ -18,6 +18,9 @@ spec:
     path: deploy/k8s/overlays/vm
   destination:
     server: https://kubernetes.default.svc
+    # Every manifest names its own namespace; this is only the default the project requires
+    # (an empty namespace is not among the project's allowed destinations).
+    namespace: amcart-services
   syncPolicy:
     automated:
       prune: true
