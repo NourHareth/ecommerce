@@ -445,7 +445,7 @@ jobs:
           docker push -q "$IMAGE"
           digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"   # ghcr.io/...@sha256:...
           echo "$digest" | tee "$RUNNER_TEMP/digest-$NAME.txt"
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.3   # this action publishes no major tag (v4 does not exist)
       - name: Sign (keyless) and verify the signature
         run: |
           ref="$(cat "$RUNNER_TEMP/digest-$NAME.txt")"
