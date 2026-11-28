@@ -6,8 +6,8 @@ date: "Brouillon du 2026-11-28"
 lang: fr
 ---
 
-> **Brouillon.** Les passages marqués ⬜ dépendent d'étapes encore en cours (fusion des PR en attente
-> de CI, purge de l'historique). Les chiffres sont des ordres de grandeur, avec leurs limites (§6 du
+> **Brouillon.** Les passages marqués ⬜ sont à compléter par l'équipe (noms, déclaration d'usage de
+> l'IA). Les chiffres sont des ordres de grandeur, avec leurs limites (§6 du
 > cahier). Les détails et les preuves sont dans le dépôt : chaque affirmation renvoie à un fichier, un
 > commit ou une exécution de CI.
 
@@ -61,11 +61,11 @@ rattachée.
 
 | ID | Faille | OWASP 2025 | CWE | STRIDE | Détectée par | Correctif | Vérification |
 |----|--------|------------|-----|--------|--------------|-----------|--------------|
-| F1 | Injection SQL, recherche rapide (anonyme) | A05 Injection | 89 | I, T | SAST (règle maison) + DAST (erreur SQL sur `q`) | requête LINQ paramétrée, longueur ≤ 100 (`7312739`) | tests unitaires ; DAST : plus d'alerte avec preuve |
-| F2 | IDOR sur `GET /orders/{id}` | A01 Broken Access Control | 639 | I | DAST authentifié (Bob lit la commande d'Alice : 200) | filtre de propriété dans la requête, 404 (`dcbc2d9`) | Bob : **200 → 404** |
-| F3 | Prix fourni par le client | A06 Insecure Design | 472 | T | DAST (panier facturé 0,01 au lieu de 49,99) | prix retiré du contrat d'API, prix catalogue partout (`3802b6c`) | **0,01 → 49,99** |
+| F1 | Injection SQL, recherche rapide (anonyme) | A05 Injection | 89 | I, T | SAST (règle maison) + DAST (erreur SQL sur `q`) | requête LINQ paramétrée, longueur ≤ 100 (`ed0b876`) | tests unitaires ; DAST : plus d'alerte avec preuve |
+| F2 | IDOR sur `GET /orders/{id}` | A01 Broken Access Control | 639 | I | DAST authentifié (Bob lit la commande d'Alice : 200) | filtre de propriété dans la requête, 404 (`1b9a235`) | Bob : **200 → 404** |
+| F3 | Prix fourni par le client | A06 Insecure Design | 472 | T | DAST (panier facturé 0,01 au lieu de 49,99) | prix retiré du contrat d'API, prix catalogue partout (`2466c80`) | **0,01 → 49,99** |
 | F4 | `crypto-js` 4.1.1 (CVE-2023-46233) | A03 Supply Chain Failures | 1395 | — | SCA (CRITICAL corrigeable) | dépendance inutilisée retirée | job *Dependencies* vert |
-| F5 | Clé JWT et mot de passe BDD en dur | A07 Authentication Failures | 798 | S, E | Gitleaks (règles maison), Trivy secret dans l'image | rotation, retrait des fichiers (PR #7), ⬜ purge de l'historique | empreintes : secrets déployés ≠ valeurs publiées |
+| F5 | Clé JWT et mot de passe BDD en dur | A07 Authentication Failures | 798 | S, E | Gitleaks (règles maison), Trivy secret dans l'image | rotation, retrait des fichiers (PR #7), purge de l'historique | empreintes : secrets déployés ≠ valeurs publiées ; Gitleaks sur tout l'historique : 29 → 0 |
 | F6 | Conteneur UI en root | A02 Security Misconfiguration | 250 | E | Trivy config + image, admission | nginx non privilégié, `securityContext`, Kyverno | job *Image ui* vert ; pod root refusé |
 | C5 | Octet NUL : erreur 500 non gérée | A10 Mishandling of Exceptional Conditions | 248 | D | DAST (ZAP, après F1) | gestionnaire d'exception : 400 (PR #6) | 7 tests |
 | C7 | Jetons à usage unique dans les journaux | A09 Logging and Alerting Failures | 532 | I, E | revue de code (mise en place des journaux) | ni lien, ni adresse, ni chaîne de requête journalisés | 9 tests + rejeu |
@@ -95,9 +95,21 @@ correction suit l'ordre imposé, **révoquer d'abord, purger ensuite** (`05-proc
    valeurs publiées. Le compte BDD exposé n'existe plus : chaque service a son propre rôle.
 2. *Retirer* les valeurs des fichiers suivis : les services refusent désormais de démarrer sans
    secret, au lieu de démarrer avec une clé connue.
-3. ⬜ *Purger* l'historique (`git filter-repo` puis force-push sous ruleset désactivé, avec l'accord
-   du propriétaire). Cette étape est la moins protectrice : les clones et les références de PR
-   conservées par GitHub gardent les anciennes valeurs. C'est pourquoi la rotation passe avant.
+3. *Purger* l'historique, le 2026-11-28 (`docs/evidence/2026-11-28-purge-historique.md`) :
+   - inventaire des 6 valeurs exposées, puis réécriture des 98 commits avec `git filter-repo` ;
+   - double vérification avant le push : Gitleaks sur toutes les références (29 → 0) et la recherche
+     de Git lui-même ;
+   - force-push avec la protection de `main` désactivée **44 secondes** (EXC-004).
+   
+   Depuis, le pipeline de `main` est **entièrement vert** pour la première fois.
+
+   Cette étape est pourtant la moins protectrice : les références de PR conservées par GitHub, les
+   clones et surtout le **projet amont**, où F5 existait déjà, gardent les anciennes valeurs. C'est
+   pourquoi la rotation passe avant.
+
+   Notre premier essai de purge était d'ailleurs incomplet. Le marqueur de remplacement était lui-même
+   détecté comme mot de passe par nos règles. La vérification l'a révélé **avant** le push : un
+   contrôle qui vérifie le résultat vaut mieux qu'une procédure suivie à la lettre.
 
 # 4. Les contrôles, maillon par maillon
 
@@ -235,12 +247,16 @@ règle SAST et la revue de code. Le scan après correctifs a révélé C5 (octet
   ignoré compté comme réussi). Notre script de vérification réseau a d'abord compté une commande en
   échec comme un blocage réussi. Nous ne les avons trouvés qu'en essayant de faire échouer nos propres
   contrôles.
+- **Un contrôle consultatif que personne ne lit ne protège rien.** CodeQL avait signalé dès le 23/11
+  la journalisation des liens de réinitialisation (C7), cinq jours avant que nous la trouvions en revue
+  de code. En mode consultatif, personne n'avait trié ses alertes. À l'inverse, il n'a pas signalé le
+  vrai risque restant côté navigateur : les jetons conservés dans `localStorage`.
 - **La détection est partielle.** Elle lit la chaîne de requête et le chemin, pas les corps JSON. Elle
   reconnaît des motifs courants, pas les variantes obscurcies. Aucune alerte ne part vers une
   astreinte : quelqu'un doit regarder Grafana. Les journaux vivent dans le cluster qu'ils
   surveillent.
 - **La purge de l'historique ne protège presque rien.** Clones, forks, caches et références de PR
-  gardent les secrets. Seule la rotation protège vraiment. ⬜ La purge reste à faire.
+  gardent les secrets, et le projet amont aussi. Seule la rotation protège vraiment.
 - **Disponibilité de la CI.** GitHub a suspendu Actions sur notre fork pendant plusieurs jours, pour
   usage excessif : la DAST complète tournait deux fois par fusion. Sans CI, aucun contrôle ne
   s'exécute et rien ne peut être fusionné. Un contrôle bloquant suppose une CI disponible. Nous avons
