@@ -1,0 +1,27 @@
+# The AmCart application, continuously delivered (GitOps, pull model).
+# Argo CD watches the deploy/vm branch, written only by the CI release of main, and applies the
+# overlay deploy/k8s/overlays/vm: the hardened manifests + the images pinned by digest.
+#  - automated: every promotion is applied without a human (continuous deployment);
+#  - selfHeal: a manual change on the cluster is reverted to what Git says (drift correction);
+#  - prune: a resource removed from Git is removed from the cluster.
+# Rollback: `git revert` the last "deploy(vm)" commit on deploy/vm.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: amcart
+  namespace: argocd
+spec:
+  project: amcart
+  source:
+    repoURL: https://github.com/NourHareth/ecommerce.git
+    targetRevision: deploy/vm
+    path: deploy/k8s/overlays/vm
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 3
+      backoff: { duration: 30s, factor: 2, maxDuration: 5m }

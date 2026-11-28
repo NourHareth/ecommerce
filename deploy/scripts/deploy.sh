@@ -31,6 +31,16 @@ TAG="$(git rev-parse --short=12 HEAD)"
 git diff --quiet HEAD -- src || TAG="$TAG-dirty"
 kubectl config use-context "$CONTEXT" >/dev/null
 
+# Once Argo CD manages the application (deploy/gitops), the cluster runs the images built, scanned
+# and signed by the CI release, pinned by digest: this script then only (re)creates the runtime
+# secrets, which never go through Git. Building and applying here would fight Argo CD.
+GITOPS=false
+if [ "$CLUSTER" = minikube ] && kubectl -n argocd get applications.argoproj.io amcart >/dev/null 2>&1; then
+  GITOPS=true
+  echo "==> Argo CD manages the application on this cluster: only the runtime secrets are handled here"
+fi
+
+if [ "$GITOPS" = false ]; then
 echo "==> Building images (tag $TAG)"
 docker build -q -t "amcart/user-service:$TAG"    -f src/Services/UserService/Dockerfile src
 docker build -q -t "amcart/product-service:$TAG" -f src/Services/ProductService/Dockerfile src
@@ -52,6 +62,7 @@ if [ "$CLUSTER" = minikube ] && ! minikube -p "$PROFILE" image ls | grep -q 'pos
   docker image inspect postgres:16-alpine >/dev/null 2>&1 || docker pull -q postgres:16-alpine
   minikube -p "$PROFILE" image load postgres:16-alpine
 fi
+fi   # GITOPS=false
 
 echo "==> Runtime secrets"
 if [ ! -f "$SECRETS_FILE" ]; then
@@ -88,6 +99,13 @@ apply_secret amcart-services user-service-secret \
 apply_secret amcart-services product-service-secret \
   "ConnectionStrings__DefaultConnection=Host=$PG_HOST;Port=5432;Database=amcart_products;Username=products_app;Password=$PRODUCTS_DB_PASSWORD" \
   "Jwt__Secret=$JWT_SECRET"
+
+if [ "$GITOPS" = true ]; then
+  echo
+  echo "Secrets applied. Deployments come from Argo CD (branch deploy/vm):"
+  echo "  kubectl -n argocd get applications.argoproj.io amcart"
+  exit 0
+fi
 
 echo "==> Applying manifests ($OVERLAY)"
 GEN="$ROOT/deploy/k8s/overlays/.generated"   # git-ignored, only pins the image tag

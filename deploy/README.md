@@ -21,8 +21,13 @@ deploy/
 │   ├── grafana.yaml              tableau de bord sécurité, non exposé
 │   ├── rules/amcart-security.yaml  3 règles d'alerte (injection, énumération, force brute)
 │   └── network-policies.yaml     refus par défaut dans amcart-monitoring
+├── k8s/overlays/vm/              (branche deploy/vm uniquement) images épinglées par digest, écrites par la CI
+├── gitops/                       livraison continue (Argo CD), voir « 7. Livraison continue »
+│   ├── install-argocd.sh         Argo CD (version et empreinte épinglées), projet, application
+│   ├── project.yaml              ce qu'Argo CD a le droit de déployer (moindre privilège)
+│   └── application.yaml          suit deploy/vm, synchronisation automatique
 └── scripts/
-    ├── deploy.sh        build, secrets d'exécution, déploiement
+    ├── deploy.sh        secrets d'exécution ; build + déploiement tant qu'Argo CD ne gère pas l'application
     ├── deploy-monitoring.sh      Loki, Alloy, Grafana (+ règle réseau vers l'API, générée)
     ├── install-kyverno.sh        Kyverno (version épinglée, empreinte SHA-256 vérifiée) + politique
     └── verify-hardening.sh       preuves : rejets d'admission, segmentation, application joignable
@@ -34,8 +39,9 @@ deploy/
 minikube start -p amcart --driver=docker --container-runtime=containerd \
   --kubernetes-version=v1.37.0 --cni=calico --cpus=4 --memory=5g
 git clone https://github.com/NourHareth/ecommerce.git ~/amcart && cd ~/amcart
-deploy/scripts/deploy.sh
+deploy/scripts/deploy.sh                  # secrets générés hors dépôt (+ premier déploiement)
 deploy/scripts/install-kyverno.sh
+deploy/gitops/install-argocd.sh           # à partir d'ici, chaque fusion sur main est livrée automatiquement
 deploy/scripts/verify-hardening.sh
 deploy/scripts/deploy-monitoring.sh
 tests/detection/replay-attacks.sh            # rejoue 3 attaques, vérifie journaux et alertes
@@ -172,6 +178,49 @@ kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000   # admin / mot 
 tests/detection/replay-attacks.sh     # rejoue 3 attaques ; preuve : $OUT_DIR/detection-replay.md
 tests/detection/incident-exercise.sh  # déroule le plan de réponse (scénario B) sur l'alerte obtenue
 ```
+
+## 7. Livraison continue (GitOps, modèle « pull »)
+
+```
+PR ──▶ CI : 5 contrôles + DAST (cluster kind jetable) ──▶ fusion sur main (PR obligatoire)
+main ──▶ CI « Release » (seulement si la Security gate est verte, et si autre chose que la doc a changé)
+         publish : chaque image construite UNE fois ──▶ Trivy (mêmes seuils) ──▶ ghcr.io, puis
+                   récupération du digest ──▶ signature cosign « keyless » (identité : le workflow de main)
+         promote : écrit les digests dans deploy/k8s/overlays/vm sur la branche deploy/vm
+Argo CD (dans le cluster) ── interroge deploy/vm toutes les 60 s ──▶ applique ──▶ Pod Security + Kyverno
+                              vérifient chaque pod, comme pour un déploiement manuel
+```
+
+**Pourquoi « pull » :** la VM est sur un réseau privé, injoignable depuis GitHub. La CI ne déploie
+donc jamais et ne détient aucun accès au cluster : c'est le cluster qui vient chercher l'état voulu
+dans Git.
+
+**Ce que ça garantit :**
+
+| Garantie | Comment |
+|----------|---------|
+| L'image qui tourne est **exactement** celle qui a été scannée | construite une fois, scannée, poussée, puis référencée par son **digest** et non par une étiquette modifiable. Auparavant, la VM reconstruisait sa propre image, que personne n'avait scannée |
+| Rien n'est livré sans être passé par les contrôles | `publish` dépend de `security-gate` et ne tourne que sur `main`, protégée : PR et contrôles requis |
+| On sait d'où vient l'image | signature cosign liée à l'identité OIDC du workflow de `main`, vérifiée dans le job (`cosign verify`) |
+| Argo CD ne peut pas tout faire | projet `amcart` : ce dépôt seulement, les 3 namespaces AmCart seulement, et seulement les types utilisés. **Pas de Secret**, pas de Role ni de RoleBinding |
+| L'état réel suit Git | `selfHeal` : une modification manuelle sur le cluster est annulée. `prune` : ce qui sort de Git sort du cluster, **sauf** les namespaces et le volume PostgreSQL, protégés (`Prune=false,Delete=false`) |
+| Les secrets ne passent jamais par Git | toujours créés sur le cluster par `deploy.sh`, qui ne fait plus que ça une fois Argo CD en place |
+
+**Retour arrière :** `git revert` du dernier commit `deploy(vm): …` sur `deploy/vm`. Argo CD
+réapplique la version précédente en une minute. L'historique des livraisons est celui de la branche.
+
+**Interface :** `kubectl -n argocd port-forward svc/argocd-server 8443:443`, puis
+<https://127.0.0.1:8443>, utilisateur `admin`. Le mot de passe initial s'obtient par la commande
+affichée par `install-argocd.sh` : le changer, puis supprimer ce secret.
+
+**Limites :**
+- Le contrôleur d'Argo CD garde les droits étendus de son installation standard. Le projet restreint
+  ce que *nos* applications déploient, pas ce que le contrôleur pourrait faire s'il était compromis.
+- Kyverno ne **vérifie pas encore** la signature cosign à l'admission. C'est l'étape suivante : seules
+  les images signées par la CI de `main` seraient admises.
+- La branche `deploy/vm` est protégée contre la suppression et le force-push. Toute personne ayant
+  le droit d'écriture sur le dépôt pourrait toutefois y pousser : le modèle de confiance est celui
+  de l'accès au dépôt.
 
 ## DNS : `ndots: 2` (constat du premier déploiement)
 

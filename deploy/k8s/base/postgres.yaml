@@ -36,6 +36,8 @@ kind: PersistentVolumeClaim
 metadata:
   name: postgres-data
   namespace: amcart-databases
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false   # Argo CD never deletes the data
   labels:
     app: postgres
 spec:
