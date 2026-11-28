@@ -380,7 +380,13 @@ jobs:
   publish:
     name: "Release · ${{ matrix.name }} (build, scan, push, sign)"
     needs: [plan, security-gate]
-    if: needs.plan.outputs.release == 'true'
+    # Explicit condition, not the implicit success(): success() turns false as soon as ANY job
+    # upstream in the chain was skipped (DAST, skipped by design on main), even when the Security
+    # gate itself succeeded. The first release of main was skipped that way. Still fail-closed:
+    # the gate must have succeeded.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.security-gate.result == 'success'
+          && needs.plan.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -457,6 +463,7 @@ jobs:
   promote:
     name: "Release · promote to deploy/vm (GitOps)"
     needs: [publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}   # same reason as publish
     runs-on: ubuntu-latest
     permissions:
       contents: write   # push the deploy/vm branch (main stays protected: PR only)
