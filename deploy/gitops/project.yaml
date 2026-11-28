@@ -1,0 +1,28 @@
+# Least privilege for continuous delivery: what Argo CD may deploy, from where, and where.
+#  - source: this repository only;
+#  - destination: the three AmCart namespaces of this cluster only;
+#  - kinds: only those the application uses. Secrets are NOT in the list: Argo CD can neither read
+#    nor write them (they are created on the cluster by deploy/scripts/deploy.sh, never in Git).
+#    Nothing that grants rights (Role, RoleBinding, ClusterRole...) can be deployed through Git either.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: amcart
+  namespace: argocd
+spec:
+  description: AmCart application, deployed from the deploy/vm branch (images pinned by digest)
+  sourceRepos:
+    - https://github.com/NourHareth/ecommerce.git
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: amcart-web }
+    - { server: https://kubernetes.default.svc, namespace: amcart-services }
+    - { server: https://kubernetes.default.svc, namespace: amcart-databases }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+  namespaceResourceWhitelist:
+    - { group: "", kind: ConfigMap }
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: "", kind: PersistentVolumeClaim }
+    - { group: apps, kind: Deployment }
+    - { group: networking.k8s.io, kind: NetworkPolicy }

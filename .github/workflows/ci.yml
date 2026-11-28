@@ -39,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_dast: ${{ steps.decide.outputs.run_dast }}
+      release: ${{ steps.decide.outputs.release }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +49,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
           run=true
           case "$EVENT" in
@@ -59,6 +61,23 @@ jobs:
               if ! grep -qvE '^docs/|\.md$' "$RUNNER_TEMP/changed.txt"; then run=false; fi ;;
           esac
           echo "run_dast=$run" | tee -a "$GITHUB_OUTPUT"
+
+          # Release (continuous delivery) only from main: on a push that changes more than
+          # documentation, or on demand (manual run on main = redeploy). Never from a PR.
+          release=false
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            case "$EVENT" in
+              workflow_dispatch) release=true ;;
+              push)
+                if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                  release=true            # first push, or history rewritten: release to be safe
+                else
+                  git diff --name-only "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/pushed.txt"
+                  if grep -qvE '^docs/|\.md$' "$RUNNER_TEMP/pushed.txt"; then release=true; fi
+                fi ;;
+            esac
+          fi
+          echo "release=$release" | tee -a "$GITHUB_OUTPUT"
 
   # ------------------------------------------------------------------ build & tests
   dotnet:
@@ -351,3 +370,143 @@ jobs:
             exit 1
           fi
           echo "All blocking security controls passed for $GITHUB_SHA (DAST run: $RUN_DAST)."
+
+  # ------------------------------------------------------------------ continuous delivery (GitOps)
+  # Only from main, only after the Security gate. Each image is built ONCE, scanned with the same
+  # thresholds as above, pushed to GHCR and signed. What runs on the cluster is THAT image, pinned by
+  # digest (a mutable tag could be swapped after the scan).
+  # The cluster is on a private network GitHub cannot reach: CI never deploys. It writes the new
+  # digests to the deploy/vm branch, and Argo CD, inside the cluster, pulls and applies them.
+  publish:
+    name: "Release · ${{ matrix.name }} (build, scan, push, sign)"
+    needs: [plan, security-gate]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io
+      id-token: write   # keyless signing with this workflow's OIDC identity (Sigstore)
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: user-service
+            context: src
+            file: src/Services/UserService/Dockerfile
+          - name: product-service
+            context: src
+            file: src/Services/ProductService/Dockerfile
+          - name: ui
+            context: src/Frontends/ui-app
+            file: src/Frontends/ui-app/Dockerfile
+    env:
+      NAME: ${{ matrix.name }}
+      CONTEXT: ${{ matrix.context }}
+      FILE: ${{ matrix.file }}
+      TRIVY_SECRET_CONFIG: trivy-secret.yaml
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image reference
+        id: ref
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/amcart-$NAME:$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (once)
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+        run: |
+          docker build -t "$IMAGE" -f "$FILE" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "$CONTEXT"
+      - name: Gate on the exact image that will be pushed
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: image
+          image-ref: ${{ steps.ref.outputs.image }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
+      - name: Push, record the digest
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+        run: |
+          docker push -q "$IMAGE"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"   # ghcr.io/...@sha256:...
+          echo "$digest" | tee "$RUNNER_TEMP/digest-$NAME.txt"
+      - uses: sigstore/cosign-installer@v4
+      - name: Sign (keyless) and verify the signature
+        run: |
+          ref="$(cat "$RUNNER_TEMP/digest-$NAME.txt")"
+          cosign sign --yes "$ref"
+          cosign verify "$ref" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "signature verified for $ref"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest-${{ matrix.name }}.txt
+          retention-days: 90
+
+  promote:
+    name: "Release · promote to deploy/vm (GitOps)"
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # push the deploy/vm branch (main stays protected: PR only)
+    concurrency:
+      group: promote-deploy-vm
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: Write the release overlay on deploy/vm
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # deploy/vm = main + one overlay holding the digests. Merging main in (instead of resetting)
+          # keeps the deployment history: a rollback is a `git revert` on this branch.
+          if git ls-remote --exit-code --heads origin deploy/vm >/dev/null; then
+            git switch -c deploy/vm origin/deploy/vm
+            git merge --no-edit -m "deploy(vm): merge main ${GITHUB_SHA::7}" "$GITHUB_SHA"
+          else
+            git switch -c deploy/vm "$GITHUB_SHA"
+          fi
+          entry() {   # service name -> kustomize image entry (base name amcart/<service>)
+            local ref; ref="$(cat "$RUNNER_TEMP/digests/digest-$1.txt")"
+            printf '  - name: amcart/%s\n    newName: %s\n    digest: %s\n' "$1" "${ref%@*}" "${ref#*@}"
+          }
+          mkdir -p deploy/k8s/overlays/vm
+          {
+            echo "# Generated by the CI release (promote job) for commit $GITHUB_SHA. Do not edit by hand:"
+            echo "# Argo CD deploys exactly these images, pinned by digest, signed by the CI of main."
+            echo "apiVersion: kustomize.config.k8s.io/v1beta1"
+            echo "kind: Kustomization"
+            echo "resources:"
+            echo "  - ../../base"
+            echo "images:"
+            entry user-service
+            entry product-service
+            entry ui
+          } > deploy/k8s/overlays/vm/kustomization.yaml
+          cat deploy/k8s/overlays/vm/kustomization.yaml
+          git add deploy/k8s/overlays/vm/kustomization.yaml
+          if git diff --cached --quiet; then echo "deploy/vm already up to date"; exit 0; fi
+          git commit -m "deploy(vm): ${GITHUB_SHA::7}" -m "Images built, scanned and signed by run $GITHUB_RUN_ID."
+          git push origin deploy/vm
+          {
+            echo "### Promoted to deploy/vm"
+            echo '```yaml'; cat deploy/k8s/overlays/vm/kustomization.yaml; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
