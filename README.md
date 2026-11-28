@@ -1,360 +1,115 @@
-# AmCart — E-Commerce Platform
+# ShopCart (AmCart) : projet DevSecOps
 
-A production-grade e-commerce platform built with a **microservices architecture**, featuring a React SPA storefront, .NET 8 backend services, polyglot persistence, and automated CI/CD to AWS.
+Projet du module DevSecOps (ING-5-SSIR, TEK-UP), thème **ShopCart** : une boutique en ligne qui
+possède une vraie surface d'attaque, et à laquelle on applique une démarche de sécurité complète et
+automatisée, de l'analyse du code jusqu'à la détection d'incidents en exécution.
 
----
+La base est le projet libre [AmCart](https://github.com/saurabhnagp/ecommerce) : deux services .NET 8,
+une interface React servie par nginx, PostgreSQL 16. Nous y avons **introduit** quatre failles (F1 à F4),
+trouvé deux failles déjà présentes (F5, F6), puis corrigé et tracé chacune.
 
-## Table of Contents
+## Ce que le dépôt démontre
 
-- [Overview](#overview)
-- [Key Features](#key-features)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [Docker Builds](#docker-builds)
-- [Deployment](#deployment)
-- [CI/CD Pipelines](#cicd-pipelines)
-- [Documentation](#documentation)
-- [Contributing](#contributing)
+| Exigence (cahier des charges) | Où | Preuve |
+|-------------------------------|----|--------|
+| §4.1 Conteneurs : multi-étapes, non-root, sans secret | `src/**/Dockerfile` | jobs *Image* (scan + test d'exécution non-root, lecture seule) |
+| §4.2 Failles documentées **avant** correction, STRIDE, OWASP Top 10:2025 | `docs/security/01`, `02` | historique Git : le registre précède chaque `fix(security)` |
+| §4.3 Étape de sécurité **bloquante**, 5 contrôles + politique écrite | `.github/workflows/ci.yml`, `docs/security/03` | première exécution rouge pour F1, F4, F5, F6 |
+| §4.4 Secrets à l'exécution, « révoquer d'abord, purger ensuite » | `deploy/scripts/deploy.sh`, `docs/security/05` | `docs/evidence/2026-11-25-rotation-secrets.txt` |
+| §4.5 Kubernetes durci : moindre privilège, refus réseau par défaut, admission | `deploy/k8s/` | `deploy/scripts/verify-hardening.sh` : 14/14 |
+| §4.6 DAST authentifié après déploiement, failles confirmées puis disparues | job *DAST*, `tests/dast/` | F2 : 200 → 404, F3 : 0,01 → 49,99 |
+| §4.7 Journaux structurés, détection, plan de réponse | `deploy/k8s/monitoring/`, `docs/security/06` | `docs/evidence/2026-11-28-detection-et-incident.md` |
 
----
-
-## Overview
-
-AmCart is a full-featured e-commerce application designed as a monorepo. It demonstrates enterprise patterns including clean architecture, domain-driven design, event-driven communication, polyglot persistence, and cloud-native deployment on AWS.
-
-The platform supports:
-
-- Product catalog browsing with full-text search, faceted filters, and autocomplete
-- Shopping cart and checkout orchestration
-- User authentication (email/password + social login via Google, Facebook, X/Twitter)
-- Admin panel for managing products, categories, brands, sales, testimonials, and coupons
-- Order lifecycle management with payment gateway integration
-- Real-time notifications via SNS/SQS event bus
-
----
-
-## Key Features
-
-| Area | Details |
-|------|---------|
-| **Authentication** | Custom JWT-based auth service with OAuth 2.0 social login (Google, Facebook, X/Twitter using PKCE) |
-| **Product Management** | CRUD with multiple images, variants, attributes, tags, categories, and brands |
-| **Search** | Elasticsearch (self-hosted) powering full-text search, autocomplete, and faceted filtering |
-| **Shopping Cart** | Redis-backed cart with guest session support and coupon application |
-| **Checkout** | Orchestrated checkout flow with 3rd-party payment integration (Stripe, PayPal) |
-| **Event-Driven** | SNS topics + SQS queues for order events, payment events, stock updates, cache invalidation, and notifications |
-| **Admin Dashboard** | Full admin panel for products, categories, brands, sales/discounts, testimonials, and user management |
-| **Observability** | Health check endpoints (`/health/live`, `/health/ready`), structured logging, CloudWatch, and X-Ray tracing |
-| **Multi-AZ & DR** | Designed for multi-AZ deployment with Pilot Light disaster recovery strategy |
-
----
+**Pour tout vérifier soi-même, étape par étape : [`docs/DEMO.md`](docs/DEMO.md).**
 
 ## Architecture
 
 ```
-User → Route 53 → WAF → ALB → Nginx Ingress → Ocelot API Gateway → Microservices → Data Stores
-                    ↓
-              CloudFront → S3 (React SPA + Static Assets)
+              Kubernetes (minikube, Calico), un namespace par tier, Pod Security « restricted » + Kyverno
+ ┌──────────────── amcart-web ────────────────┐   ┌──────────── amcart-services ─────────────┐
+ │ ui : nginx non-root, SPA + passerelle /api  │──▶│ user-service (.NET 8) ──▶ product-service │
+ │ génère le X-Correlation-ID, journal JSON     │   │ (.NET 8), un rôle PostgreSQL par service  │
+ └──────────────────────────────────────────────┘   └───────────────────┬──────────────────────┘
+                                                                         ▼
+                                               ┌──────── amcart-databases ────────┐
+                                               │ PostgreSQL 16, aucune sortie réseau │
+                                               └────────────────────────────────────┘
+ ┌──────────────────────────────── amcart-monitoring ─────────────────────────────────┐
+ │ Alloy (lit les journaux par l'API) ─▶ Loki (stockage + 3 règles de détection) ─▶ Grafana │
+ └─────────────────────────────────────────────────────────────────────────────────────┘
+ Chaque namespace : NetworkPolicy « tout refuser » puis seulement les flux nécessaires.
 ```
 
-**Microservices** (running on EKS / Docker Compose):
+**Pipeline (GitHub Actions)** : build et tests → SAST (Semgrep + règle maison) → dépendances (Trivy) →
+secrets sur tout l'historique (Gitleaks + règles maison) → IaC (Trivy config) → images (Trivy + tests
+d'exécution) → **DAST** dans un cluster kind jetable (ZAP authentifié + tests de logique métier) →
+`Security gate`. `main` est protégée : PR obligatoire, contrôles requis, aucune dérogation.
 
-| Service | Responsibility | Database |
-|---------|---------------|----------|
-| **UserService** | Auth, JWT, social login, profiles | PostgreSQL (RDS) |
-| **ProductService** | Catalog, stock, categories, brands, reviews | MongoDB (DocumentDB) |
-| **CartService** | Cart management, coupons, totals | Redis (ElastiCache) |
-| **OrderService** | Checkout orchestration, order lifecycle | PostgreSQL (RDS) |
-| **PaymentService** | Stripe/PayPal integration | PostgreSQL (RDS) |
-| **SearchService** | Elasticsearch client, indexing | Elasticsearch |
-| **SaleService** | Discounts, promotional rules | PostgreSQL (RDS) |
-| **ReviewService** | Product reviews, testimonials | MongoDB (DocumentDB) |
-| **NotificationService** | SQS consumer, SES email dispatch | — |
+## Failles et constats
 
-> See the full architecture diagrams in [`docs/diagrams/`](docs/diagrams/) or [`docs/images/architecture/`](docs/images/architecture/).
+| ID | Faille | OWASP 2025 | État |
+|----|--------|------------|------|
+| F1 | Injection SQL, recherche rapide | A05 | corrigée, vérifiée (tests, SAST, DAST) |
+| F2 | IDOR sur les commandes | A01 | corrigée, vérifiée (DAST : 200 → 404) |
+| F3 | Prix fourni par le client | A06 | corrigée, vérifiée (DAST : 0,01 → 49,99) |
+| F4 | Dépendance vulnérable `crypto-js` 4.1.1 | A03 | corrigée (retirée) |
+| F5 | Clé JWT et mot de passe BDD en dur | A07 | secrets révoqués et retirés des fichiers ; **purge de l'historique à faire** |
+| F6 | Conteneur UI en root | A02 | corrigée (image + Kubernetes + admission) |
+| C1–C8 | Constats apparus en cours de route (image obsolète, NUL → 500, jetons dans les journaux, CVE de l'image .NET…) | — | détail et suivi : `docs/security/01-registre-des-failles.md` |
 
----
-
-## Tech Stack
-
-### Backend
-
-| Technology | Version | Purpose |
-|-----------|---------|---------|
-| .NET | 8.0 | Microservice runtime |
-| Entity Framework Core | 8.0 | ORM / data access |
-| ASP.NET Core | 8.0 | Web API framework |
-| JWT Bearer Auth | 8.0 | Token-based authentication |
-| Swashbuckle | 6.6 | Swagger / OpenAPI docs |
-
-### Frontend
-
-| Technology | Version | Purpose |
-|-----------|---------|---------|
-| React | 18.3 | UI library |
-| TypeScript | 5.6 | Type-safe JavaScript |
-| Vite | 5.4 | Build tool and dev server |
-| React Router | 6.28 | Client-side routing |
-
-### Infrastructure
-
-| Technology | Purpose |
-|-----------|---------|
-| Docker | Containerization |
-| Nginx | Reverse proxy, TLS termination, rate limiting |
-| Ocelot | API Gateway (routing, JWT validation, circuit breaker) |
-| GitHub Actions | CI/CD pipelines |
-| AWS ECR | Container image registry |
-| AWS EKS / EC2 | Container orchestration / single-instance deployment |
-
-### Data Stores (Polyglot Persistence)
-
-| Store | Use Case |
-|-------|----------|
-| **PostgreSQL** (RDS) | Users, orders, sales, payments (ACID transactions) |
-| **MongoDB** (DocumentDB) | Product catalog, reviews, testimonials (flexible schema) |
-| **Redis** (ElastiCache) | Shopping cart, sessions, cache, stock counters (sub-ms latency) |
-| **Elasticsearch** | Full-text search, autocomplete, faceted filtering |
-
----
-
-## Project Structure
-
-```
-AmCart/
-├── .github/workflows/       # CI and deployment pipelines
-│   ├── ci.yml               # Build, test, Docker smoke on push/PR
-│   └── deploy-ec2.yml       # Build → ECR → deploy to EC2 via SSH
-│
-├── docs/                    # Comprehensive documentation
-│   ├── dars/                # docx
-|   |   ├── word docx files  # 3 DAR file (2 invalid becuase of PASS)
-│   └── diagrams/            # System design artifacts
-│       ├── draw.io          # 6 High-Level Design diagrams (.drawio)
-│       └── images/
-|            ├──erds/        # 6 Database erd diagrams
-|            └──architecture/# 6 architecture images for above drawio
-├── infra/ec2/               # Single-EC2 deployment
-│   ├── docker-compose.yml   # Production compose (Postgres, services, Nginx)
-│   ├── nginx/default.conf   # Reverse proxy config
-│   ├── scripts/             # Bootstrap, manage, and pull scripts
-│   ├── .env.example         # Environment variable template
-│   └── README.md            # EC2 setup guide
-│
-├── src/
-│   ├── AmCart.sln            # .NET solution file
-│   ├── Services/
-│   │   ├── UserService/      # Auth, users, social login (Clean Architecture)
-│   │   │   ├── UserService.Domain/
-│   │   │   ├── UserService.Application/
-│   │   │   ├── UserService.Infrastructure/
-│   │   │   ├── UserService.Api/
-│   │   │   └── UserService.UnitTests/
-│   │   └── ProductService/   # Catalog, stock, categories, brands
-│   │       ├── ProductService.Domain/
-│   │       ├── ProductService.Application/
-│   │       ├── ProductService.Infrastructure/
-│   │       └── ProductService.Api/
-│   ├── Frontends/
-│   │   └── ui-app/           # React SPA (Vite + TypeScript)
-│   └── Databases/
-│       └── postgres/         # Local Postgres compose + Kustomize
-│
-├── .gitignore
-└── README.md                 # ← You are here
-```
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- [Node.js 20+](https://nodejs.org/) and npm
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- (Optional) [AWS CLI v2](https://aws.amazon.com/cli/) for deployment
-
-### Run the Backend Locally
+## Démarrer (VM Linux avec Docker)
 
 ```bash
-# Start a local PostgreSQL instance
-cd src/Databases/postgres
-docker compose up -d
-
-# Build and run UserService
-cd ../../Services/UserService/UserService.Api
-dotnet run
+minikube start -p amcart --driver=docker --container-runtime=containerd \
+  --kubernetes-version=v1.37.0 --cni=calico --cpus=4 --memory=5g
+git clone https://github.com/NourHareth/ecommerce.git ~/amcart && cd ~/amcart
+deploy/scripts/deploy.sh               # images, secrets générés hors dépôt, manifestes durcis
+deploy/scripts/install-kyverno.sh      # contrôle d'admission (version et empreinte épinglées)
+deploy/scripts/deploy-monitoring.sh    # Alloy, Loki, Grafana
+deploy/scripts/verify-hardening.sh     # 14 vérifications : admission, réseau, application joignable
+kubectl -n amcart-web port-forward svc/ui 8080:8080                  # la boutique
+kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000      # Grafana (admin, mot de passe dans ~/.config/amcart/secrets.env)
 ```
 
-The API will be available at `https://localhost:5001` with Swagger at `/swagger`.
+## Structure
 
-### Run the Frontend Locally
-
-```bash
-cd src/Frontends/ui-app
-
-# Copy and configure environment variables
-cp .env.example .env
-
-# Install dependencies and start dev server
-npm install
-npm run dev
+```
+.github/workflows/   ci.yml (pipeline bloquant), codeql.yml (consultatif)
+.github/rulesets/    protection de main (versionnée)
+.semgrep/ .gitleaks.toml trivy-secret.yaml .trivyignore.yaml   règles et exceptions des contrôles
+src/                 services .NET (+ tests de régression sécurité), interface React + nginx
+deploy/              manifestes Kubernetes, politique Kyverno, supervision, scripts
+tests/dast/          tests dynamiques (amorçage, logique métier, ZAP)
+tests/detection/     rejeu d'attaques et exercice de réponse à incident
+docs/security/       registre des failles, modèle de menace, politique, exceptions, procédures
+docs/evidence/       preuves datées (sorties de scripts, résultats CI)
+docs/rapport/        rapport de sécurité
 ```
 
-The UI will be available at `http://localhost:5173`.
+## Documents
 
-### Run Tests
+| Document | Contenu |
+|----------|---------|
+| [`docs/security/01-registre-des-failles.md`](docs/security/01-registre-des-failles.md) | chaque faille : emplacement, cause, impact, correctif, preuve |
+| [`docs/security/02-modele-de-menace.md`](docs/security/02-modele-de-menace.md) | modèle STRIDE |
+| [`docs/security/03-politique-de-blocage.md`](docs/security/03-politique-de-blocage.md) | ce qui casse le build, pourquoi, exceptions, ce que le pipeline ne prouve pas |
+| [`docs/security/04-registre-des-exceptions.md`](docs/security/04-registre-des-exceptions.md) | exceptions tracées, avec échéance |
+| [`docs/security/05-procedure-revocation-purge.md`](docs/security/05-procedure-revocation-purge.md) | F5 : révoquer, retirer, purger |
+| [`docs/security/06-plan-reponse-incident.md`](docs/security/06-plan-reponse-incident.md) | plan de réponse à incident |
+| [`deploy/README.md`](deploy/README.md) | déploiement durci et observabilité, en détail |
+| [`docs/DEMO.md`](docs/DEMO.md) | tests et démonstration pas à pas |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | branches, PR, où ranger tests et preuves |
 
-```bash
-# Run all .NET tests
-dotnet test src/AmCart.sln
+## Limites connues
 
-# Build the frontend (type-check + bundle)
-cd src/Frontends/ui-app && npm run build
-```
+Environnement de laboratoire, assumé comme tel : un seul nœud, accès par `port-forward` sans TLS,
+Secrets Kubernetes non chiffrés au repos, alertes visibles dans Grafana mais sans notification. Le
+détail, et ce que nos contrôles ne prouvent **pas**, est dans la politique de blocage (§5) et le rapport.
 
----
+## Origine et documents hérités
 
-## Docker Builds
+Les dossiers `docs/dars/`, `docs/diagrams/` et `docs/images/` viennent du projet AmCart d'origine. Ils
+décrivent une cible AWS (EKS, MongoDB, Elasticsearch, Redis) qui **n'est pas** celle de ce projet :
+nous déployons sur Kubernetes local, avec PostgreSQL seulement.
 
-Build container images from the repo root:
-
-```bash
-# UserService
-docker build -f src/Services/UserService/Dockerfile -t amcart/user-service:local src
-
-# ProductService
-docker build -f src/Services/ProductService/Dockerfile -t amcart/product-service:local src
-
-# UI (React SPA served by Nginx)
-docker build -f src/Frontends/ui-app/Dockerfile -t amcart/ui:local src/Frontends/ui-app
-```
-
----
-
-## Deployment
-
-### Single-EC2 Deployment
-
-The `infra/ec2/` directory contains everything needed for a Docker Compose deployment on a single EC2 instance:
-
-1. Set up an EC2 instance with Docker installed (see [`infra/ec2/README.md`](infra/ec2/README.md))
-2. Copy `infra/ec2/.env.example` → `.env` and fill in credentials
-3. Run `docker compose up -d`
-
-The compose stack includes: PostgreSQL, UserService, ProductService, UI, and Nginx reverse proxy.
-
-### Production (EKS)
-
-The architecture is designed for AWS EKS deployment with:
-
-- Kubernetes manifests for each microservice
-- Nginx Ingress Controller for TLS and path-based routing
-- Ocelot API Gateway for JWT validation and circuit breaking
-- Multi-AZ deployment across 2 availability zones
-- Pilot Light disaster recovery in a secondary region
-
-> For full AWS setup details, see the [network architecture image](docs/images/architecture/network-architecture.png) and [deployment infrastructure image](docs/images/architecture/deployment-infrastructure.png).
-
----
-
-## CI/CD Pipelines
-
-### CI (`ci.yml`)
-
-Triggered on push/PR to `main`/`master`. Runs three parallel jobs:
-
-| Job | What it does |
-|-----|-------------|
-| **UserService (.NET)** | `dotnet restore` → `build` → `test` |
-| **ProductService (.NET)** | `dotnet restore` → `build` → `test` |
-| **ui-app (Node)** | `npm ci` → `npm run build` |
-| **Docker smoke** | Builds all 3 Docker images (UserService, ProductService, UI) |
-
-### Deploy (`deploy-ec2.yml`)
-
-Triggered on push to `main`/`master`/`userservice` or manual dispatch:
-
-1. Authenticates to AWS via OIDC
-2. Builds and pushes Docker images to Amazon ECR (tagged with git SHA + `latest`)
-3. SSH into EC2 and runs `docker compose pull && up -d`
-
----
-
-## Documentation
-
-This project includes extensive documentation covering architecture, design decisions, and operations.
-
-### Decision Analysis & Resolution (DARs)
-
-| Document | Topic |
-|----------|-------|
-| [DAR — Cloud Provider](docs/dars/DAR-CloudProvider-Selection.docx) | AWS vs Azure vs GCP |
-| [DAR — Polyglot Database](docs/dars/DAR-Ployglot-Database-Selection.docx) | Database architecture selection |
-| [DAR — Self-Hosted Search](docs/dars/DAR-Search-Engine-Selection.docx) | Elasticsearch vs Meilisearch vs PG FTS vs Solr |
-| [DAR — OpenSearch - Not using](docs/dars/DAR-Open-Search-Selection.docx) | Search engine managed service selection |
-| [DAR — AWS Cognito - Not using](docs/dars/DAR-AWSCognito-Selection.docx) | .AWS Cognito for user auth |
-
-### Architecture & High-Level Design Diagrams
-
-All diagrams are in `.drawio` format (open with [draw.io](https://app.diagrams.net/)):
-
-| Diagram | Description |
-|---------|------------|
-| [AWS Infrastructure](docs/diagrams/aws-infrastructure.drawio) | Detailed AWS services with official icons |
-| [Network Architecture](docs/diagrams/network-architecture.drawio) | AWS VPC, subnets, EKS, data stores, DR |
-| [Data Flow](docs/diagrams/data-flow.drawio) | Polyglot persistence and data flow |
-| [CI CD](docs/diagrams/cicd-pipeline.drawio) | CI, CD, HELM and K8s |
-| [Deployment Infrastructure](docs/diagrams/deployment-infrastructure.drawio) | AWS deployment topology |
-| [System Context](docs/diagrams/system-context.drawio) | system boundary and actors |
-
-
-Below are the images for above draw.io diagrams:
-
-| Images | Description |
-|---------|------------|
-| [AWS Infrastructure](docs/images/architecture/aws-infrastructure.png) | Detailed AWS services with official icons |
-| [Network Architecture](docs/images/architecture/network-architecture.png) | AWS VPC, subnets, EKS, data stores, DR |
-| [DR Achitecture](docs/images/architecture/network-architecture-disaster-recovery.png) | AWS VPC, subnets, EKS, data stores, DR |
-| [Data Flow](docs/images/architecture/data-flow.png) | Polyglot persistence and data flow |
-| [CI CD](docs/images/architecture/cicd-pipeline.png) | CI, CD, HELM and K8s |
-| [Future CI CD](docs/images/architecture/cicd-pipeline-future.png) | Blue Green CI, CD |
-| [Deployment Infrastructure](docs/images/architecture/deployment-infrastructure.png) | AWS deployment topology |
-| [System Context](docs/images/architecture/system-context.png) | system boundary and actors |
-
-### Database ERDs
-
-| Domain | Diagram |
-|--------|---------|
-| [User Domain (PostgreSQL)](docs/images/erds/postgresql-user-domain.png) | Users, roles, social login |
-| [Order Domain (PostgreSQL)](docs/images/erds/postgresql-order-domain.png) | Orders, line items, addresses |
-| [Product Catalog (MongoDB)](docs/images/erds/mongodb-product-catalog.png) | Products, variants, attributes |
-| [Engagement (MongoDB)](docs/images/erds/mongodb-engagement.png) | Reviews, testimonials, wishlists |
-| [Redis Data Structures](docs/images/erds/redis-data-structures.png) | Cart, sessions, cache, counters |
-| [Elasticsearch Index](docs/images/erds/elasticsearch-product-index.png) | Product search index mapping |
-
-
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
-3. Commit your changes following conventional commit messages
-4. Push to the branch and open a Pull Request
-5. Ensure CI passes (build, tests, Docker smoke)
-
-**Do not commit:** `node_modules/`, `bin/`/`obj/`, `dist/`, `.env` files, `.pem` keys, or `infra/ec2/.env`. See [.gitignore](.gitignore) for the full exclusion list.
-
----
-
-## License
-
-This project is part of the NAGP (Nagarro Advanced Growth Program) assignment.
-
-
-**Owner:** Saurabh Kaushik
+Usage d'outils d'IA : déclaré dans le rapport (§7), conformément au cahier des charges.
