@@ -1,6 +1,6 @@
 # 2026-11-24 · DAST avant correctifs · confirmation dynamique de F1, F2, F3
 
-- **Exécution :** [CI #45502066755](https://github.com/NourHareth/ecommerce/actions/runs/45502066755), branche `feat/dast` @ `e346955` (commit de branche antérieur à la fusion squash de la PR #2 : il n'existe plus dans l'historique réécrit le 2026-11-28 ; le lien de CI reste valable)
+- **Exécution :** [CI #45502066755](https://github.com/NourHareth/ecommerce/actions/runs/45502066755), branche `feat/dast` @ `4c5df61` (commit de la PR #2 avant sa fusion par squash : il ne fait pas partie de l'historique de `main`, réécrit le 2026-11-28, mais reste consultable dans la PR #2 sur GitHub ; le lien de CI reste valable)
 - **Environnement :** cluster kind jetable (Kubernetes v1.37.0) sur le runner GitHub, manifestes durcis + overlay `dast`, secrets aléatoires
 - **Outils :** `tests/dast/business-logic.sh` ; OWASP ZAP 2.17.0 `zap-api-scan`, authentifié (jeton de la cliente de test « alice »), via la passerelle nginx
 - **Rapports complets :** artefact `dast-reports` de l'exécution (conservé 30 jours)
