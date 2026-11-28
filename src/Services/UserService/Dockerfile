@@ -1,4 +1,9 @@
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base
+# C8: the published base image lags behind Debian security updates (5 fixable HIGH CVEs found by
+# the image gate, e.g. libpam CVE-2025-6020). Apply them at build time, like apk upgrade for the UI (C1).
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 EXPOSE 8080
 
