@@ -59,7 +59,11 @@ ALICE_ORDER_ID="$(api POST /api/v1/checkout/orders \
   -H "$(auth "$ALICE_TOKEN")" | jq -er '.data.orderId')"
 
 umask 077
+# Disposable test accounts only (random per run), file mode 600, never committed or uploaded.
+# Bob's credentials let the incident exercise check that a suspended account can no longer sign in.
 cat > "$OUT_DIR/seed.env" <<EOF
+BOB_EMAIL=$BOB_EMAIL
+BOB_PW='$BOB_PW'
 ADMIN_TOKEN=$ADMIN_TOKEN
 ALICE_TOKEN=$ALICE_TOKEN
 BOB_TOKEN=$BOB_TOKEN
