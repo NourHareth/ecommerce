@@ -1,6 +1,6 @@
 # 2026-11-25 · DAST après correctifs · F1, F2, F3 ne sont plus détectées
 
-- **Exécution :** [CI #45510111502](https://github.com/NourHareth/ecommerce/actions/runs/45510111502), PR #4 (`fix/F1-F2-F3` @ `1696c69`), fusionnée dans `main` en `ac37cdd`
+- **Exécution :** [CI #45510111502](https://github.com/NourHareth/ecommerce/actions/runs/45510111502), PR #4 (`fix/F1-F2-F3` @ `3da220b`), fusionnée dans `main` en `5a17997`
 - **Environnement et outils :** identiques à l'exécution « avant » (`2026-11-24-dast-avant-correctifs.md`) : cluster kind jetable, manifestes durcis, ZAP 2.17.0 authentifié, `tests/dast/business-logic.sh`
 - **Rapports complets :** artefact `dast-reports` de l'exécution (conservé 30 jours)
 

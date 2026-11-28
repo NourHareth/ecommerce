@@ -74,7 +74,7 @@ row "Contenir (vérification)" "connexion avec les **bons** identifiants du comp
 echo "==> 5. Eradicate: is the cause (F2) fixed in the running version?"
 f2="$(status GET "/api/v1/orders/$ALICE_ORDER_ID" "" -H "$(auth "$ALICE_TOKEN")")"
 f2_other="$(status GET "/api/v1/orders/$ALICE_ORDER_ID" "" -H "$(auth "$ADMIN_TOKEN")")"
-row "Éradiquer" "cause déjà corrigée (F2, \`dcbc2d9\`) : la propriétaire lit sa commande → $f2, un autre compte → $f2_other. Pas de nouveau correctif"
+row "Éradiquer" "cause déjà corrigée (F2, \`1b9a235\`) : la propriétaire lit sa commande → $f2, un autre compte → $f2_other. Pas de nouveau correctif"
 
 echo "==> 6. Recover"
 row "Rétablir" "aucun service à rétablir ; compte de test laissé suspendu (un compte légitime serait réactivé après échange avec son titulaire)"

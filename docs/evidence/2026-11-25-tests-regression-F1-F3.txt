@@ -2,7 +2,7 @@
 # Environnement : VM, conteneur mcr.microsoft.com/dotnet/sdk:8.0
 # Commande : dotnet test src/Services/ProductService/ProductService.UnitTests -c Release
 
-## AVANT correctifs : commit 34196f8 (tests ajoutés, code encore vulnérable)
+## AVANT correctifs : commit 9888170 (tests ajoutés, code encore vulnérable)
   Passed F3ServerSidePricingTests.Added_item_is_stored_at_catalog_price          (témoin)
   Failed F3ServerSidePricingTests.Cart_total_ignores_a_tampered_stored_price
   Failed F3ServerSidePricingTests.Add_to_cart_request_has_no_client_price_field
@@ -14,7 +14,7 @@
   Passed F2OrderOwnershipTests.Owner_gets_her_order                             (témoin)
 Total tests: 9 · 7 failed · 2 passed
 
-## APRÈS correctifs : commits dcbc2d9 (F2), 3802b6c (F3), 7312739 (F1)
+## APRÈS correctifs : commits 1b9a235 (F2), 2466c80 (F3), ed0b876 (F1)
 # Même commande, précédée de `dotnet restore --locked-mode` et `dotnet build` (0 avertissement), comme en CI
   Passed F3ServerSidePricingTests.Added_item_is_stored_at_catalog_price
   Passed F3ServerSidePricingTests.Cart_total_ignores_a_tampered_stored_price
