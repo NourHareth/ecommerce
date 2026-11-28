@@ -46,6 +46,12 @@ loki_lines() {   # LogQL -> number of matching lines since the start of this run
     --data-urlencode "start=$START_NS" --data-urlencode "limit=5000" \
     | jq '[.data.result[].values | length] | add // 0'
 }
+# Logs reach Loki a few seconds after the request: poll until the expected count (or 60 s).
+wait_lines() {   # LogQL minimum -> final count
+  local n=0
+  for _ in $(seq 1 30); do n="$(loki_lines "$1")"; [ "$n" -ge "$2" ] && break; sleep 2; done
+  echo "$n"
+}
 
 echo "==> Test data (seed.sh: random accounts, one order placed by alice)"
 "$HERE/../dast/seed.sh" >/dev/null
@@ -58,6 +64,11 @@ START_NS="$(( $(date +%s) - 5 ))000000000"
   echo "Cible : déploiement de test (minikube, VM). Démarrage du rejeu : run $RUN."
   echo
 } > "$REPORT"
+
+BEFORE="$(curl -fsS "$LOKI_URL/prometheus/api/v1/alerts" \
+  | jq -r '[.data.alerts[] | select(.state == "firing") | .labels.alertname] | unique | join(", ")')"
+echo "    alerts firing before the replay: ${BEFORE:-none}"
+echo "Alertes actives **avant** le rejeu : ${BEFORE:-aucune}." >> "$REPORT"; echo >> "$REPORT"
 
 echo "==> A. Injection patterns on the product search"
 declare -a A_CIDS=()
@@ -111,11 +122,11 @@ for _ in $(seq 1 30); do
 done
 check "A1: correlation ID \`$cid\` found in the gateway log ($gw line) and the product-service log ($svc lines: request + security event)" \
   "$([ "$gw" -ge 1 ] && [ "$svc" -ge 2 ] && echo 0 || echo 1)"
-n="$(loki_lines "{namespace=\"amcart-services\"} |= \"security.injection_attempt\" | json | State_Event=\"security.injection_attempt\"")"
+n="$(wait_lines "{namespace=\"amcart-services\"} |= \"security.injection_attempt\" | json | State_Event=\"security.injection_attempt\"" 3)"
 check "A: $n injection_attempt events recorded (expected 3)" "$([ "$n" -ge 3 ] && echo 0 || echo 1)"
-n="$(loki_lines "{namespace=\"amcart-services\"} |= \"$B_CID\" |= \"security.access_denied\"")"
+n="$(wait_lines "{namespace=\"amcart-services\"} |= \"$B_CID\" |= \"security.access_denied\"" 1)"
 check "B: access_denied event carries the correlation ID of bob's request" "$([ "$n" -ge 1 ] && echo 0 || echo 1)"
-n="$(loki_lines "{namespace=\"amcart-services\", app=\"user-service\"} |= \"security.auth_failed\" | json | State_Event=\"security.auth_failed\"")"
+n="$(wait_lines "{namespace=\"amcart-services\", app=\"user-service\"} |= \"security.auth_failed\" | json | State_Event=\"security.auth_failed\"" 12)"
 check "C: $n auth_failed events recorded (expected 12)" "$([ "$n" -ge 12 ] && echo 0 || echo 1)"
 
 # 2. No sensitive value in ANY log line of the run (gateway, services, database).
