@@ -18,19 +18,27 @@ public static class SecurityLog
         string route, string fields, string indicators, int status) =>
         logger.LogWarning(
             "{Event} on {Route}: {Indicators} in {Fields}, answered {Status} (user {UserId}, correlation {CorrelationId})",
-            InjectionAttempt, route, indicators, fields, status, UserIdOf(context), context.TraceIdentifier);
+            InjectionAttempt, Clean(route), Clean(indicators), Clean(fields), status, UserIdOf(context), Clean(context.TraceIdentifier));
 
     public static void LogInputRejected(this ILogger logger, HttpContext context, string field, string reason) =>
         logger.LogWarning(
             "{Event}: {Field} rejected, {Reason} (user {UserId}, correlation {CorrelationId})",
-            InputRejected, field, reason, UserIdOf(context), context.TraceIdentifier);
+            InputRejected, Clean(field), Clean(reason), UserIdOf(context), Clean(context.TraceIdentifier));
 
     public static void LogAccessDenied(this ILogger logger, HttpContext context, string resource, string reason) =>
         logger.LogWarning(
             "{Event}: {Resource}, {Reason} (user {UserId}, correlation {CorrelationId})",
-            AccessDenied, resource, reason, UserIdOf(context), context.TraceIdentifier);
+            AccessDenied, Clean(resource), Clean(reason), UserIdOf(context), Clean(context.TraceIdentifier));
 
     /// <summary>The caller's user id (a random GUID, not personal data in itself), or "anonymous".</summary>
     public static string UserIdOf(HttpContext context) =>
         context.User.GetUserId()?.ToString() ?? "anonymous";
+
+    /// <summary>
+    /// Log-forging guard (CWE-117): strips line breaks from any value that may come from the client,
+    /// so it cannot start a fake log line. The JSON formatter already escapes them; this keeps any
+    /// other sink safe too and makes the intent visible (CodeQL cs/log-forging).
+    /// </summary>
+    public static string Clean(string? value) =>
+        (value ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
 }
