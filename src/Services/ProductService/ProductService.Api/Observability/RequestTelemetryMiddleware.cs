@@ -36,7 +36,7 @@ public sealed class RequestTelemetryMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        var correlationId = ResolveCorrelationId(context.Request.Headers[HeaderName].ToString());
+        var correlationId = SecurityLog.Clean(ResolveCorrelationId(context.Request.Headers[HeaderName].ToString()));
         context.TraceIdentifier = correlationId;
         context.Response.OnStarting(() =>
         {
@@ -65,7 +65,7 @@ public sealed class RequestTelemetryMiddleware
             var status = context.Response.StatusCode;
             _logger.LogInformation(
                 "{Event} {Method} {Route} -> {Status} in {DurationMs} ms (user {UserId}, correlation {CorrelationId})",
-                RequestEvent, context.Request.Method, route, status,
+                RequestEvent, SecurityLog.Clean(context.Request.Method), route, status,
                 Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
                 SecurityLog.UserIdOf(context), correlationId);
 

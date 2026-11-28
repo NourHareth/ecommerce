@@ -40,16 +40,16 @@ public class C7NoSecretsInLogsTests
         Assert.DoesNotContain(Address, logger.AllText);
     }
 
-    [Theory]
-    [InlineData("alice@example.com", "a***@e***")]
-    [InlineData("x@y", "x***@y***")]
-    [InlineData("no-at-sign", "***")]
-    [InlineData("@example.com", "***")]
-    [InlineData("", "none")]
-    [InlineData(null, "none")]
-    public void Address_is_masked(string? email, string expected)
+    [Fact]
+    public async Task Welcome_message_does_not_log_any_part_of_the_address()
     {
-        Assert.Equal(expected, EmailService.MaskAddress(email));
+        var logger = new CapturingLogger<EmailService>();
+
+        await new EmailService(logger).SendWelcomeEmailAsync(Address, "Alice");
+
+        Assert.Single(logger.Lines);
+        Assert.DoesNotContain("@", logger.AllText);
+        Assert.DoesNotContain("example.com", logger.AllText);
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

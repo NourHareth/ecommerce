@@ -64,6 +64,15 @@ public class TelemetryTests
         Assert.Matches("^[0-9a-f]{32}$", id);
     }
 
+    [Theory]
+    [InlineData("GET\r\nfake: log line", "GETfake: log line")]
+    [InlineData("a\nb\rc", "abc")]
+    [InlineData(null, "")]
+    public void Client_values_lose_their_line_breaks_before_reaching_a_log(string? value, string expected)
+    {
+        Assert.Equal(expected, SecurityLog.Clean(value));
+    }
+
     // ------------------------------------------------------------------ the middleware itself
     [Fact]
     public async Task Request_is_logged_with_route_template_and_correlation_id_but_not_the_raw_query()
