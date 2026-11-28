@@ -101,9 +101,10 @@ bonnes raisons**, contrôle par contrôle :
 
 ```bash
 # a) un secret : Gitleaks le trouve et le CAVIARDE dans sa sortie
-mkdir -p /tmp/demo-secret && cat > /tmp/demo-secret/appsettings.json <<'EOF'
-{ "Jwt": { "Secret": "<REMOVED_SECRET>" } }
-EOF
+#    La valeur est générée à l'exécution : ce guide ne contient donc aucun « secret » que Gitleaks
+#    pourrait trouver dans le dépôt (une première version en contenait un, purgé avec F5).
+mkdir -p /tmp/demo-secret
+printf '{ "Jwt": { "Secret": "%s" } }\n' "demo-$(openssl rand -hex 16)" > /tmp/demo-secret/appsettings.json
 docker run --rm -v /tmp/demo-secret:/scan -v ~/amcart/.gitleaks.toml:/cfg.toml:ro \
   zricethezav/gitleaks:v8.30.1 dir /scan --config /cfg.toml --redact; echo "exit=$?"   # attendu : leaks found, exit=1
 
@@ -136,10 +137,11 @@ git clone https://github.com/NourHareth/ecommerce.git /tmp/check && cd /tmp/chec
 docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 git /repo --config /repo/.gitleaks.toml --redact
 ```
 
-**Attendu après la purge F5 :** `no leaks found`, et le job *Secrets* est vert.
-**État actuel :** les secrets F5 ont été **révoqués** (preuve par empreintes :
-`docs/evidence/2026-11-25-rotation-secrets.txt`) et **retirés des fichiers**. L'historique doit encore
-être purgé (`docs/security/05-procedure-revocation-purge.md`, étape 3).
+**Attendu : `no leaks found`.** Le job *Secrets* (Gitleaks sur tout l'historique) est vert depuis la
+purge F5 du 2026-11-28 ([CI #46181859796](https://github.com/NourHareth/ecommerce/actions/runs/46181859796)).
+L'ordre « révoquer d'abord, purger ensuite » est tracé ici :
+- rotation : `docs/evidence/2026-11-25-rotation-secrets.txt` ;
+- purge : `docs/evidence/2026-11-28-purge-historique.md`.
 
 ---
 

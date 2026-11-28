@@ -53,7 +53,7 @@ d'exécution) → **DAST** dans un cluster kind jetable (ZAP authentifié + test
 | F2 | IDOR sur les commandes | A01 | corrigée, vérifiée (DAST : 200 → 404) |
 | F3 | Prix fourni par le client | A06 | corrigée, vérifiée (DAST : 0,01 → 49,99) |
 | F4 | Dépendance vulnérable `crypto-js` 4.1.1 | A03 | corrigée (retirée) |
-| F5 | Clé JWT et mot de passe BDD en dur | A07 | secrets révoqués et retirés des fichiers ; **purge de l'historique à faire** |
+| F5 | Clé JWT et mot de passe BDD en dur | A07 | révoqués, retirés des fichiers, **historique purgé** (Gitleaks : 0 sur tout l'historique) |
 | F6 | Conteneur UI en root | A02 | corrigée (image + Kubernetes + admission) |
 | C1–C8 | Constats apparus en cours de route (image obsolète, NUL → 500, jetons dans les journaux, CVE de l'image .NET…) | — | détail et suivi : `docs/security/01-registre-des-failles.md` |
 
