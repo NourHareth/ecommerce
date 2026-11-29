@@ -1,4 +1,4 @@
-# 2026-11-24 · main = 84f818d · poste de développement → GitHub
+# 2026-11-24 · main = fe58ae7 · poste de développement → GitHub
 # Contexte : ruleset "protect-main" (id 28027598) actif, définition dans .github/rulesets/protect-main.json
 # Commande : commit vide au-dessus de origin/main, puis push direct sur main
 
@@ -12,5 +12,5 @@ remote: - Changes must be made through a pull request.
 remote:
 exit code: 1
 
-# Résultat : push refusé, main inchangé (84f818d). La branche temporaire locale a été supprimée.
+# Résultat : push refusé, main inchangé (fe58ae7). La branche temporaire locale a été supprimée.
 # Conséquence : un contrôle de sécurité rouge ne peut pas être contourné par un push direct.
