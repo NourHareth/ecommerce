@@ -195,6 +195,24 @@ Argo CD (dans le cluster) ── interroge deploy/vm toutes les 60 s ──▶ a
 donc jamais et ne détient aucun accès au cluster : c'est le cluster qui vient chercher l'état voulu
 dans Git.
 
+**Mise en place, une seule fois :**
+1. Sur GitHub, créer l'environnement `ghcr-publish`, avec une règle de branches de déploiement
+   limitée à `main`. Y ajouter le secret `GHCR_TOKEN` : un jeton *classic* limité à
+   `write:packages`, d'au plus 60 jours (EXC-005). Le `GITHUB_TOKEN` de ce fork est refusé par GHCR.
+2. Sur la VM, lancer `deploy/gitops/install-argocd.sh`.
+3. Après le premier push, passer les trois paquets `amcart-*` en **Public** (Package settings →
+   Change visibility). Sinon le cluster ne peut pas les télécharger : `ImagePullBackOff`, 401.
+
+**Mesuré à la première livraison**
+([preuve](../docs/evidence/2026-11-29-premiere-livraison-gitops.md)) :
+- 2 min 39 s entre le push sur `main` et le commit sur `deploy/vm` ;
+- chaque pod exécute exactement le digest scanné et signé par la CI ;
+- `verify-hardening.sh` : 14 réussis sur 14 ;
+- une modification manuelle (`kubectl scale`) est annulée par Argo CD en 2 s.
+
+Après une livraison, relancer le `kubectl port-forward svc/ui` de démonstration : il reste attaché au
+pod remplacé.
+
 **Ce que ça garantit :**
 
 | Garantie | Comment |
