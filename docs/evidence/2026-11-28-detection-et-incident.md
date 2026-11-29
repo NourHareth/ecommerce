@@ -1,7 +1,7 @@
 # 2026-11-28 · Détection d'attaques et exercice de réponse à incident (§4.7)
 
 **Environnement :** VM de l'équipe, minikube (profil `amcart`, Kubernetes 1.37, Calico), branche
-`feat/observability` (`438b490`), images applicatives étiquetées `1a30a7a06215`. Pile d'observabilité :
+`feat/observability` (`0d09108`), images applicatives étiquetées `1a30a7a06215`. Pile d'observabilité :
 Alloy v1.22.0, Loki 3.7.11, Grafana 13.2.6, déployée par `deploy/scripts/deploy-monitoring.sh`.
 Commandes : `tests/detection/replay-attacks.sh` puis `tests/detection/incident-exercise.sh`.
 
@@ -65,7 +65,7 @@ plan suivi : `docs/security/06-plan-reponse-incident.md`, scénario B. Heures en
 | 17:28:06 | Préserver | journaux de l'utilisateur (12 lignes), 7 pods et leurs empreintes d'images exportés ; `SHA256SUMS` calculé |
 | 17:28:06 | Contenir | compte passé à `suspended`, 2 jeton(s) de renouvellement révoqué(s) |
 | 17:28:06 | Contenir (vérification) | connexion avec les **bons** identifiants du compte → HTTP 401 (attendu 401) |
-| 17:28:06 | Éradiquer | cause déjà corrigée (F2, `dcbc2d9`) : la propriétaire lit sa commande → 200, un autre compte → 404. Pas de nouveau correctif |
+| 17:28:06 | Éradiquer | cause déjà corrigée (F2, `1b9a235`) : la propriétaire lit sa commande → 200, un autre compte → 404. Pas de nouveau correctif |
 | 17:28:06 | Rétablir | aucun service à rétablir ; compte de test laissé suspendu (un compte légitime serait réactivé après échange avec son titulaire) |
 
 ## Bilan
