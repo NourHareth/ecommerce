@@ -19,6 +19,7 @@ trouvé deux failles déjà présentes (F5, F6), puis corrigé et tracé chacune
 | §4.5 Kubernetes durci : moindre privilège, refus réseau par défaut, admission | `deploy/k8s/` | `deploy/scripts/verify-hardening.sh` : 14/14 |
 | §4.6 DAST authentifié après déploiement, failles confirmées puis disparues | job *DAST*, `tests/dast/` | F2 : 200 → 404, F3 : 0,01 → 49,99 |
 | §4.7 Journaux structurés, détection, plan de réponse | `deploy/k8s/monitoring/`, `docs/security/06` | `docs/evidence/2026-11-28-detection-et-incident.md` |
+| Livraison continue (GitOps) : l'image déployée est celle qui a été scannée, et elle est signée | jobs *Release* de `ci.yml`, `deploy/gitops/` | `docs/evidence/2026-11-29-premiere-livraison-gitops.md` : digests identiques de la CI au pod, `selfHeal` en 2 s |
 
 **Pour tout vérifier soi-même, étape par étape : [`docs/DEMO.md`](docs/DEMO.md).**
 
@@ -45,6 +46,17 @@ secrets sur tout l'historique (Gitleaks + règles maison) → IaC (Trivy config)
 d'exécution) → **DAST** dans un cluster kind jetable (ZAP authentifié + tests de logique métier) →
 `Security gate`. `main` est protégée : PR obligatoire, contrôles requis, aucune dérogation.
 
+**Livraison (GitOps, modèle « pull »)** : après chaque fusion sur `main`, et seulement si la
+`Security gate` est verte, les jobs *Release* exécutent :
+1. construction de chaque image, **une seule fois** ;
+2. scan Trivy, avec les seuils de la PR ;
+3. push sur `ghcr.io`, et récupération du **digest** ;
+4. signature cosign *keyless*, liée à l'identité du workflow de `main` ;
+5. écriture des digests sur la branche `deploy/vm`.
+
+Argo CD, **dans** le cluster, applique cette branche. Il annule toute modification manuelle
+(`selfHeal`) et ne peut créer ni Secret ni droit RBAC. La CI n'a aucun accès au cluster.
+
 ## Failles et constats
 
 | ID | Faille | OWASP 2025 | État |
@@ -65,11 +77,18 @@ minikube start -p amcart --driver=docker --container-runtime=containerd \
 git clone https://github.com/NourHareth/ecommerce.git ~/amcart && cd ~/amcart
 deploy/scripts/deploy.sh               # images, secrets générés hors dépôt, manifestes durcis
 deploy/scripts/install-kyverno.sh      # contrôle d'admission (version et empreinte épinglées)
+deploy/gitops/install-argocd.sh        # ensuite, chaque fusion sur main est livrée automatiquement
 deploy/scripts/deploy-monitoring.sh    # Alloy, Loki, Grafana
 deploy/scripts/verify-hardening.sh     # 14 vérifications : admission, réseau, application joignable
 kubectl -n amcart-web port-forward svc/ui 8080:8080                  # la boutique
 kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000      # Grafana (admin, mot de passe dans ~/.config/amcart/secrets.env)
 ```
+
+La livraison automatique a besoin, une fois, de deux réglages sur GitHub :
+- l'environnement `ghcr-publish`, réservé à `main`, avec son secret `GHCR_TOKEN` ;
+- les paquets `amcart-*` passés en public.
+
+Voir [`deploy/README.md`](deploy/README.md) §7.
 
 ## Structure
 
@@ -78,7 +97,7 @@ kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000      # Grafana (
 .github/rulesets/    protection de main (versionnée)
 .semgrep/ .gitleaks.toml trivy-secret.yaml .trivyignore.yaml   règles et exceptions des contrôles
 src/                 services .NET (+ tests de régression sécurité), interface React + nginx
-deploy/              manifestes Kubernetes, politique Kyverno, supervision, scripts
+deploy/              manifestes Kubernetes, politique Kyverno, supervision, Argo CD (gitops/), scripts
 tests/dast/          tests dynamiques (amorçage, logique métier, ZAP)
 tests/detection/     rejeu d'attaques et exercice de réponse à incident
 docs/security/       registre des failles, modèle de menace, politique, exceptions, procédures
@@ -103,7 +122,8 @@ docs/rapport/        rapport de sécurité
 ## Limites connues
 
 Environnement de laboratoire, assumé comme tel : un seul nœud, accès par `port-forward` sans TLS,
-Secrets Kubernetes non chiffrés au repos, alertes visibles dans Grafana mais sans notification. Le
+Secrets Kubernetes non chiffrés au repos, alertes visibles dans Grafana mais sans notification. Les
+images sont signées, mais l'admission ne **vérifie** pas encore cette signature. Le
 détail, et ce que nos contrôles ne prouvent **pas**, est dans la politique de blocage (§5) et le rapport.
 
 ## Origine et documents hérités

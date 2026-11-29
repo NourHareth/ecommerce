@@ -17,11 +17,16 @@ Sur la VM (`ssh <utilisateur>@<IP-VM>`), dans le clone `~/amcart` :
 minikube -p amcart start                       # le cluster existe déjà : redémarrage simple
 cd ~/amcart && git switch main && git pull
 kubectl get pods -A | grep amcart              # tout doit être Running (web, services, databases, monitoring)
+kubectl -n argocd get applications.argoproj.io amcart   # attendu : Synced  Healthy
 ```
 
-Si les images ou le code ont changé : `deploy/scripts/deploy.sh && deploy/scripts/deploy-monitoring.sh`.
+L'application n'est plus déployée à la main : Argo CD applique la dernière version livrée par la CI,
+en une minute environ après la fusion. `deploy/scripts/deploy.sh` ne fait plus que recréer les secrets.
+Si la supervision a changé : `deploy/scripts/deploy-monitoring.sh`.
+
 Le réseau de la VM est lent : **ne jamais télécharger d'image pendant la démonstration**. Toutes les
-images (application, Kyverno, Loki, Alloy, Grafana) doivent être déjà présentes.
+images (application, Kyverno, Loki, Alloy, Grafana, cosign) doivent être déjà présentes. Donc **aucune
+fusion sur `main` le jour J** : chaque fusion livre de nouvelles images.
 
 Exposer les interfaces **sur la VM uniquement** (127.0.0.1), puis y accéder depuis le poste par un
 tunnel SSH :
@@ -30,15 +35,18 @@ tunnel SSH :
 # sur la VM
 kubectl -n amcart-web port-forward svc/ui 8080:8080 &
 kubectl -n amcart-monitoring port-forward svc/grafana 3000:3000 &
+kubectl -n argocd port-forward svc/argocd-server 8443:443 &
 ```
 ```powershell
 # sur le poste Windows (laisser la fenêtre ouverte)
-ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 -L 127.0.0.1:13000:127.0.0.1:3000 <utilisateur>@<IP-VM>
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 -L 127.0.0.1:13000:127.0.0.1:3000 -L 127.0.0.1:18443:127.0.0.1:8443 <utilisateur>@<IP-VM>
 ```
 
 - Boutique : <http://localhost:18080>
 - Grafana : <http://localhost:13000>, utilisateur `admin`, mot de passe dans `~/.config/amcart/secrets.env`
   sur la VM (`grep GRAFANA ~/.config/amcart/secrets.env`).
+- Argo CD : <https://localhost:18443>, utilisateur `admin`. Le certificat est autosigné : le navigateur
+  affiche un avertissement, c'est attendu en laboratoire. Pour le mot de passe, voir `deploy/README.md` §7.
 
 Si la VM redémarre, les `port-forward` meurent : les relancer. Après un redéploiement, un
 `port-forward` vers un pod remplacé meurt aussi.
@@ -77,7 +85,8 @@ kubectl -n amcart-services get pods -o jsonpath='{range .items[*]}{.metadata.nam
 - tous les pods sont `Running` ;
 - `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`,
   `allowPrivilegeEscalation: false`, seccomp `RuntimeDefault` ;
-- les images sont étiquetées par un commit, jamais `:latest`.
+- les images sont `ghcr.io/nourhareth/amcart-…@sha256:…` : référencées par **digest**, jamais par
+  `:latest` ni par une étiquette modifiable (voir §9).
 
 Côté image, chaque PR exécute le job *Image* : scan Trivy (CVE et secrets), refus d'une image qui
 tourne en root, démarrage réel en lecture seule et sans capacité.
@@ -240,6 +249,57 @@ que la transition soit visible.
 
 ---
 
+## 9. Livraison continue : ce qui tourne est ce qui a été scanné et signé
+
+**Ce que ça prouve :**
+- une fusion sur `main` est livrée sans intervention, et seulement si la `Security gate` est verte ;
+- le cluster exécute **exactement** l'image scannée, et elle est signée par la CI de `main` ;
+- une modification manuelle du cluster est annulée.
+
+```bash
+# 1. Argo CD suit la branche deploy/vm, écrite par la CI
+kubectl -n argocd get applications.argoproj.io amcart \
+  -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'
+# attendu : Synced Healthy <commit « deploy(vm): … » de la branche deploy/vm>
+
+# 2. Le digest qui tourne = le digest écrit par la CI
+git -C ~/amcart fetch -q origin deploy/vm
+git -C ~/amcart show origin/deploy/vm:deploy/k8s/overlays/vm/kustomization.yaml | grep digest
+for ns in amcart-services amcart-web; do
+  kubectl -n "$ns" get pods -o jsonpath='{range .items[*]}{.status.containerStatuses[0].imageID}{"\n"}{end}'
+done
+# attendu : les mêmes trois sha256
+
+# 3. La signature (image cosign à télécharger LA VEILLE, version et empreinte de la CI)
+COSIGN=ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d
+IMG=$(kubectl -n amcart-web get pod -l app=ui -o jsonpath='{.items[0].status.containerStatuses[0].imageID}')
+docker run --rm "$COSIGN" verify "$IMG" \
+  --certificate-identity https://github.com/NourHareth/ecommerce/.github/workflows/ci.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null && echo "signature OK"
+
+# 4. selfHeal : Git dit 1 réplique, on en demande 3 à la main
+kubectl -n amcart-web scale deploy/ui --replicas=3; sleep 5
+kubectl -n amcart-web get deploy ui -o jsonpath='{.spec.replicas}{"\n"}'   # attendu : 1
+```
+
+Dans l'interface d'Argo CD, l'application `amcart` affiche :
+- l'arbre des ressources ;
+- le commit `deploy(vm): …` en cours ;
+- l'historique des synchronisations, où la correction du `scale` apparaît.
+
+**Retour arrière :** faire un `git revert` du dernier commit `deploy(vm): …` sur `deploy/vm`. Argo CD
+réapplique la version précédente.
+
+**Preuve :** `docs/evidence/2026-11-29-premiere-livraison-gitops.md`, avec :
+- [CI #46252862160](https://github.com/NourHareth/ecommerce/actions/runs/46252862160), qui contient le
+  `cosign verify` des trois images ;
+- les digests, identiques de la CI au pod ;
+- `verify-hardening` à 14/14 sur les pods livrés ;
+- `selfHeal` en 2 s ;
+- les cinq problèmes que seule la première livraison réelle a révélés.
+
+---
+
 ## Démonstration live (8 à 10 minutes)
 
 | Temps | Partie | Action | Ce qu'on montre |
@@ -247,7 +307,8 @@ que la transition soit visible.
 | 0:00 | Pipeline qui bloque | PR `demo/pipeline-bloque` ouverte sur GitHub, puis l'exécution #45490691771 | contrôles rouges, bouton de fusion bloqué ; le pipeline a attrapé F1, F4, F5 et F6 |
 | 2:00 | Pipeline qui bloque (direct) | §3 a) Gitleaks sur un faux secret | détection et valeur **caviardée** |
 | 3:00 | Application durcie | `kubectl run intrus --image=nginx:latest` puis `verify-hardening.sh` | refus à l'admission, 14/14 |
-| 5:00 | Application | la boutique dans le navigateur | elle fonctionne malgré le refus réseau par défaut |
+| 4:30 | Application | la boutique dans le navigateur | elle fonctionne malgré le refus réseau par défaut |
+| 5:00 | Livraison | Argo CD à l'écran, puis §9 étapes 2 et 4 | l'image qui tourne est celle de la CI (même digest), le `scale` manuel est annulé |
 | 6:00 | Détection | Grafana à l'écran, puis `replay-attacks.sh` | les alertes passent au rouge, une requête suivie de bout en bout |
 | 8:00 | Réponse | `incident-exercise.sh` | confinement vérifié : compte suspendu, connexion refusée |
 
